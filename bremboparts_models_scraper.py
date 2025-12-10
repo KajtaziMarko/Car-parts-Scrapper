@@ -110,13 +110,10 @@ def save_all_csvs(brands, models, types, displacements, years, out_dir='Data'):
             w.writerow(hdrs)
             w.writerows(rows)
 
-    write_csv('brand.csv', ['brand_id', 'brand_name', 'brembo_brand_code', 'vehicle_type'], brands)
-    write_csv('model.csv', ['model_id', 'brand_id', 'brembo_model_code', 'model_name', 'date_start', 'date_end'],
-              models)
-    write_csv('type.csv', ['type_id', 'model_id', 'type_name', 'brembo_type_code', 'date_start', 'date_end', 'kw', 'cv',
-                           'product_url'], types)
-    write_csv('bikeDisplacement.csv', ['disp_id', 'model_id', 'title', 'value', 'brembo_disp_code', 'product_url'],
-              displacements)
+    write_csv('brand.csv', ['brand_id', 'brand_title', 'brand_value', 'brand_name', 'brembo_brand_code'], brands)
+    write_csv('model.csv', ['model_id', 'brand_id', 'model_title', 'model_value', 'model_name', 'brembo_model_code', 'model_type_name', 'date_start', 'date_end', 'vehicle_type'],models)
+    write_csv('type.csv', ['type_id', 'model_id', 'type_title', 'type_value', 'type_name', 'brembo_type_code', 'date_start', 'date_end', 'kw', 'cv', 'product_url'], types)
+    write_csv('bikeDisplacement.csv', ['disp_id', 'model_id', 'title', 'value', 'brembo_disp_code', 'model_name', 'type_name', 'product_url'], displacements)
     write_csv('bikeYear.csv', ['year_id', 'disp_id', 'year_value'], years)
 
 
@@ -129,37 +126,53 @@ service = VehicleService(client)
 
 def main():
     vehicle_types = [('Car', 1), ('Truck', 2), ('Bike', 3)]
+    # vehicle_types = [('Bike', 3)]
     brands_data, models_data, types_data, disp_data, year_data = [], [], [], [], []
-    todos = []  # collect URL jobs
+    todos = []
+    brand_lookup = {}  # key: brand_title -> b_id
     b_id = m_id = t_id = d_id = y_id = 1
 
-    # first gather all static data
     for vehicle, _ in vehicle_types:
         for b in service.fetch_brands(vehicle):
-            brand_name = b.get('brandName') or b.get('title') or ''
-            brand_code = b.get('brandCode') or brand_name
-            brands_data.append((b_id, brand_name, brand_code, vehicle))
+            brand_title = b.get('title')
+            brand_value = b.get('value')
+            brand_name = b.get('brandName')
+            brand_code = b.get('brandCode')
 
-            for m in service.fetch_models(vehicle, brand_code if vehicle != 'Bike' else brand_name):
-                model_code = m.get('modelCode') or m.get('value') or m.get('title', '')
-                model_name = m.get('modelName') or m.get('title') or ''
+            if brand_title in brand_lookup:
+                current_b_id = brand_lookup[brand_title]
+            else:
+                brand_lookup[brand_title] = b_id
+                current_b_id = b_id
+                brands_data.append((b_id, brand_title, brand_value, brand_name, brand_code))
+                b_id += 1
+
+            for m in service.fetch_models(vehicle, brand_code if vehicle != 'Bike' else brand_value):
+                model_title = m.get('title')
+                model_value = m.get('value')
+                model_name = m.get('modelName')
+                model_code = m.get('modelCode')
+                model_type_name = m.get('typeName')
                 start = m.get('modelDateStart')
                 end = m.get('modelDateEnd')
-                models_data.append((m_id, b_id, model_code, model_name, start, end))
+                models_data.append((m_id, current_b_id, model_title, model_value, model_name, model_code, model_type_name, start, end, vehicle))
 
                 if vehicle == 'Bike':
-                    type_name = m.get('typeName') or model_name
-                    disps = service.fetch_displacement(brand_name, m.get('modelName') or '', m.get('typeName') or '')
+                    disps = service.fetch_displacement(brand_value, m.get('modelName') or '', m.get('typeName') or '')
                     for d in disps:
-                        d_code = d.get('typeCode') or ''
-                        if not d_code: continue
+                        d_code = d.get('typeCode')
+                        if not d_code:
+                            continue
+
                         d_title = d.get('title')
-                        d_val = d.get('value')
+                        d_value = d.get('value')
+                        d_model_name = d.get('modelName')
+                        d_type_name = d.get('typeName')
 
                         try:
                             years = service.fetch_year(d_code)
                         except requests.HTTPError as e:
-                            print(f"[WARN] skipping years for {brand_name, model_name!r}: {e}")
+                            print(f"[WARN] skipping years for {brand_value, model_name!r}: {e}")
                             years = ()
                         for y in years:
                             y_val = y.get('value')
@@ -171,13 +184,13 @@ def main():
                         except:
                             continue
 
-                        disp_data.append((d_id, m_id, d_title, d_val, d_code, ''))
+                        disp_data.append((d_id, m_id, d_title, d_value, d_code, d_model_name, d_type_name, ''))
                         todos.append((
                             vehicle,
                             {'brandName': brand_name,
                              'modelName': m.get('modelName') or '',
                              'typeName': m.get('typeName') or '',
-                             'ccm': d_val,
+                             'ccm': d_value,
                              'typeCode': d_code,
                              'year': years[-1].get('value'),
                              'productTypes': ['All'],
@@ -187,20 +200,21 @@ def main():
 
                 else:
                     for t in service.fetch_types(model_code):
-                        t_code = t.get('typeCode') or t.get('value') or ''
+                        t_title = t.get('title')
+                        t_value = t.get('value')
+                        t_name = t.get('typeName')
+                        t_code = t.get('typeCode')
                         if not t_code: continue
-                        t_name = t.get('typeName') or t.get('title') or ''
                         t_start = t.get('typeDateStart')
                         t_end = t.get('typeDateEnd')
                         t_kw = t.get('kw')
                         t_cv = t.get('cv')
-                        types_data.append((t_id, m_id, t_name, t_code, t_start, t_end, t_kw, t_cv, ''));
+                        types_data.append((t_id, m_id, t_title, t_value, t_name, t_code, t_start, t_end, t_kw, t_cv, ''))
                         todos.append((vehicle, {'brandCode': brand_code, 'modelCode': model_code, 'typeCode': t_code,
-                                                'productTypes': ['All'], 'out': ('type', t_id)}));
+                                                'productTypes': ['All'], 'out': ('type', t_id)}))
                         t_id += 1
                 m_id += 1
-            b_id += 1
-            print("Done with: ", brand_name, vehicle)
+            print(f"Done with: {current_b_id}.", brand_name if brand_name is not None else brand_value, vehicle)
 
     # parallel fetch URLs
     def job(item):
@@ -222,3 +236,10 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+# TODO: After edits
+# git add path/to/file.py
+# git commit -m "Fix: ensure scraper handles UTF-8 responses"
+
+# 4. push branch to remote and set upstream
+# git push -u origin fix/scraper-encoding
